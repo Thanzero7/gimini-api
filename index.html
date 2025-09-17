@@ -1,0 +1,149 @@
+<!DOCTYPE html>
+<html lang="id">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>Gemini Web Starter</title>
+  <style>
+    :root { --bg:#0b1020; --card:#121933; --muted:#9aa3b2; --accent:#6ee7ff; }
+    *{box-sizing:border-box} body{margin:0;font-family:system-ui,-apple-system,Segoe UI,Roboto,Ubuntu,Inter,Arial;background:linear-gradient(160deg,#0b1020,#0e1630 40%,#0b1020 100%);color:#e6eefc}
+    .wrap{max-width:900px;margin:40px auto;padding:24px}
+    .card{background:rgba(255,255,255,0.05);backdrop-filter: blur(6px);border:1px solid rgba(255,255,255,.08);border-radius:16px;padding:18px 18px;box-shadow:0 10px 30px rgba(0,0,0,.35)}
+    .row{display:grid;gap:12px}
+    @media(min-width:780px){ .row-2{grid-template-columns:1.2fr .8fr} }
+    label{font-size:12px;color:var(--muted);letter-spacing:.3px}
+    input,select,textarea,button{width:100%;border-radius:12px;border:1px solid rgba(255,255,255,.12);background:#0f1530;color:#e6eefc;padding:12px 14px}
+    input[type="password"], input[type="text"]{font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace}
+    textarea{min-height:150px;resize:vertical}
+    button{cursor:pointer;font-weight:600}
+    .btn{background:linear-gradient(90deg,#2563eb,#06b6d4);border:0}
+    .btn:disabled{opacity:.6;cursor:not-allowed}
+    .muted{color:var(--muted)}
+    .pill{display:inline-flex;gap:8px;align-items:center;background:#0d132b;border:1px solid rgba(255,255,255,.08);padding:6px 10px;border-radius:999px;font-size:12px}
+    #out{white-space:pre-wrap;line-height:1.6}
+    .tiny{font-size:11px}
+    .footer{opacity:.85;margin-top:8px}
+    .kbd{font-family:ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;background:#0d132b;border:1px solid rgba(255,255,255,.12);padding:2px 6px;border-radius:6px}
+  </style>
+</head>
+<body>
+  <div class="wrap">
+    <div class="card" style="margin-bottom:16px">
+      <div style="display:flex;gap:10px;align-items:center;justify-content:space-between;flex-wrap:wrap">
+        <div class="pill">🔑 Sambungkan Gemini API</div>
+        <div class="tiny muted">Demo client‑side — <b>jangan</b> pakai API key rahasia di produksi.</div>
+      </div>
+      <div class="row row-2" style="margin-top:12px">
+        <div>
+          <label>API Key</label>
+          <div style="display:flex;gap:8px">
+            <input id="key" type="password" placeholder="ai... (tempel di sini)" autocomplete="off" />
+            <button id="save" title="Simpan ke browser" style="width:auto">Simpan</button>
+          </div>
+          <div class="tiny muted" style="margin-top:6px">Disimpan lokal di <span class="kbd">localStorage</span>. Klik <a href="#" id="clear" class="muted" style="color:#86e1ff">hapus</a> untuk menghapus.</div>
+        </div>
+        <div>
+          <label>Model</label>
+          <select id="model">
+            <option value="gemini-1.5-flash">gemini-1.5-flash (cepat, murah)</option>
+            <option value="gemini-1.5-pro">gemini-1.5-pro (lebih pintar)</option>
+            <option value="gemini-2.0-flash-lite-preview">gemini-2.0-flash-lite-preview (eksperimental)</option>
+          </select>
+        </div>
+      </div>
+    </div>
+
+    <div class="card">
+      <label>Prompt</label>
+      <textarea id="prompt" placeholder="Tanyakan apa pun ke Gemini…"></textarea>
+      <div style="display:flex;gap:10px;margin-top:10px">
+        <button class="btn" id="go">Kirim ➜</button>
+        <button id="stop">Hentikan</button>
+      </div>
+      <div style="margin-top:14px">
+        <label>Jawaban</label>
+        <div id="out" class="card" style="padding:14px;margin-top:6px;min-height:120px"></div>
+      </div>
+      <div class="footer tiny muted">Tip: tekan <span class="kbd">Ctrl</span> + <span class="kbd">Enter</span> untuk mengirim.</div>
+    </div>
+  </div>
+
+  <script type="module">
+    import { GoogleGenerativeAI } from "https://esm.run/@google/generative-ai";
+
+    // Elements
+    const el = (id) => document.getElementById(id);
+    const keyInput = el('key');
+    const modelSel = el('model');
+    const promptEl = el('prompt');
+    const out = el('out');
+    const btnGo = el('go');
+    const btnStop = el('stop');
+    const btnSave = el('save');
+    const linkClear = el('clear');
+
+    // Persist key locally (demo only)
+    const KEY_NAME = 'AIzaSyBTte4wFMUSOE_64S_GySnv1FD-rWVdc1M';
+    const loadKey = () => localStorage.getItem(KEY_NAME) || '';
+    const saveKey = (v) => localStorage.setItem(KEY_NAME, v);
+    const clearKey = () => localStorage.removeItem(KEY_NAME);
+
+    keyInput.value = loadKey();
+
+    btnSave.addEventListener('click', () => { saveKey(keyInput.value.trim()); flash('API key tersimpan di browser.'); });
+    linkClear.addEventListener('click', (e) => { e.preventDefault(); clearKey(); keyInput.value=''; flash('API key dihapus.'); });
+
+    let controller = null; // for cancel
+
+    function flash(msg){
+      const note = document.createElement('div');
+      note.textContent = msg; note.className='tiny'; note.style.marginTop='8px';
+      out.parentElement.insertBefore(note, out);
+      setTimeout(()=> note.remove(), 1800);
+    }
+
+    async function generate(){
+      const apiKey = keyInput.value.trim();
+      const modelId = modelSel.value;
+      const prompt = promptEl.value.trim();
+
+      if(!apiKey){ alert('Isi API key dulu ya.'); return; }
+      if(!prompt){ alert('Tulis prompt-nya dulu.'); return; }
+
+      btnGo.disabled = true; btnStop.disabled = false; out.textContent = '';
+      controller = new AbortController();
+
+      try{
+        const genAI = new GoogleGenerativeAI(apiKey);
+        const model = genAI.getGenerativeModel({ model: modelId });
+
+        // Streaming response
+        const stream = await model.generateContentStream([{ text: prompt }], { signal: controller.signal });
+        for await (const chunk of stream.stream) {
+          const t = chunk.text();
+          if (t) out.textContent += t;
+        }
+
+        const finalResponse = await stream.response;
+        console.log('Finish reason:', finalResponse.candidates?.[0]?.finishReason);
+      } catch(err){
+        if (err.name === 'AbortError') {
+          flash('Dibatalkan.');
+        } else {
+          console.error(err);
+          out.textContent += `\n\n[Error] ${err.message || err}`;
+        }
+      } finally {
+        btnGo.disabled = false; btnStop.disabled = true; controller = null;
+      }
+    }
+
+    btnGo.addEventListener('click', generate);
+    btnStop.addEventListener('click', () => { if(controller) controller.abort(); });
+
+    promptEl.addEventListener('keydown', (e)=>{
+      if((e.ctrlKey || e.metaKey) && e.key === 'Enter'){ generate(); }
+    });
+  </script>
+</body>
+</html>
